@@ -1,0 +1,188 @@
+---
+title: "Pollen Allergy Prevalence Across US States"
+author: "Amir Dinari"
+date: today
+format:
+  html:
+    toc: true
+    number-sections: true
+    code-fold: true
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+  error: false
+---
+
+```{r setup}
+library(targets)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(scales)
+
+# Read the outputs produced by the {targets} pipeline.
+data_check      <- tar_read(data_check)
+patients_pollen <- tar_read(patients_pollen)
+pollen_by_state <- tar_read(pollen_by_state)
+chi2_state      <- tar_read(chi2_state)
+chi2_check      <- tar_read(chi2_check)
+
+n_pat    <- nrow(patients_pollen)
+n_pollen <- sum(patients_pollen$pollen_allergy)
+n_both   <- sum(patients_pollen$both_pollens)
+overall_rate <- n_pollen / n_pat
+```
+
+# Abstract
+
+This project investigates whether the proportion of patients recorded as having a tree or grass pollen allergy differs among the six US states represented in a synthetic dataset. The analysis combines patient and allergy records, calculates the proportion with at least one pollen diagnosis in each state, and uses a chi-square test of independence to assess whether allergy status and state are associated.
+
+The dataset contains `r format(n_pat, big.mark = ",")` patients. `r format(n_pollen, big.mark = ",")` (`r percent(overall_rate, accuracy = 0.1)`) have at least one recorded pollen allergy. The state-specific rates range from `r percent(min(pollen_by_state$rate), accuracy = 0.1)` to `r percent(max(pollen_by_state$rate), accuracy = 0.1)`. The chi-square test does not provide evidence of an association between state and pollen-allergy status, \($\chi^2$ = `r round(chi2_state$statistic, 2)`, p = `r format.pval(chi2_state$p.value, digits = 2)`\). This is not proof that the underlying rates are identical. 
+
+# Background and research question
+
+Pollen is a fine powder released by plants, including trees and grasses. Some people develop an allergic reaction after exposure to particular types of pollen. In this analysis, a pollen allergy means that a patient has at least one recorded diagnosis related to tree pollen, grass pollen, or both.
+
+The geographical question is whether the proportion of patients with a recorded pollen allergy is different across US states. 
+
+The research question is:
+
+> **Is pollen-allergy status associated with the patient's US state in the dataset?**
+
+The null hypothesis $H_{0}$ is that the proportion with a pollen allergy is the same in all six represented states. The alternative hypothesis $H_{a}$ is that at least one state's proportion differs.
+
+# Data
+
+## Data sources
+
+This analysis uses synthetic patient data. Two .csv files are used:
+
+- `patients.csv` contains one record per patient, including a patient identifier, birth and (where applicable) death dates, gender, state and county.
+- `allergies.csv` contains allergy diagnosis records. A patient may have more than one record, for example if both tree and grass pollen allergies are recorded.
+
+The two files are linked using the patient identifier. The analysis unit is the patient so as to not count a patient twice if they have both tree and grass pollen allergies.
+
+
+## Description
+
+@tbl-sample summarises the selected files: 
+
+```{r tbl-sample}
+#| tbl-cap: "Overview of the dataset"
+sample_summary <- tibble::tibble(
+  Measure = c(
+    "Patients",
+    "Patients with at least one pollen allergy",
+    "Patients with both tree and grass pollen allergy",
+    "Patients without a recorded pollen allergy",
+    "Overall proportion with a pollen allergy"
+  ),
+  N = c(
+    format(n_pat, big.mark = ","),
+    format(n_pollen, big.mark = ","),
+    format(n_both, big.mark = ","),
+    format(n_pat - n_pollen, big.mark = ","),
+    percent(overall_rate, accuracy = 0.1)
+  )
+)
+kable(sample_summary, col.names = c("Measure", "Result"), align = c("l", "r"))
+```
+
+
+# Statistical methods
+
+## State-specific prevalence
+
+For each state, the pollen-allergy proportion is calculated as:
+
+$$
+\widehat{p}_{s} =
+\frac{\text{number of patients in state }s\text{ with a pollen allergy}}
+{\text{total number of patients in state }s}
+\
+$$
+
+The result is expressed as a percentage.
+
+@tbl-state-rates reports the number of patients, the number with a recorded pollen allergy, and the resulting percentage in each state. @fig-state-rates shows the same percentages visually.
+
+```{r tbl-state-rates}
+#| tbl-cap: "Patient counts and recorded pollen allergy proportions in each state"
+state_table <- pollen_by_state |>
+  mutate(rate = percent(rate, accuracy = 0.1)) |>
+  transmute(
+    State = state,
+    `Patients in dataset` = n_patients,
+    `Patients with pollen allergy` = n_pollen,
+    `Pollen-allergy proportion` = rate
+  )
+kable(state_table, align = c("l", "r", "r", "r"))
+```
+
+```{r fig-state-rates}
+#| fig-cap: "Percentage of patients with a recorded pollen allergy in each state"
+ggplot(pollen_by_state,
+       aes(x = reorder(state, rate), y = rate)) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = percent_format(accuracy = 1),
+                     limits = c(0, NA)) +
+  labs(x = "US state", y = "Patients with a pollen allergy (%)") +
+  theme_minimal()
+```
+
+As shown in @fig-state-rates and @tbl-state-rates, the observed proportions are relatively close: they range from `r percent(min(pollen_by_state$rate), accuracy = 0.1)` to `r percent(max(pollen_by_state$rate), accuracy = 0.1)`. A visual comparison is useful for describing the pattern, but it does not by itself determine whether the differences are larger than would be expected from random variation.
+
+## Chi-square test of independence
+
+A chi-square test of independence is used because the two variables are categorical: the state is one of six categories, and the pollen allergy is a binary variable.
+
+The test compares the observed counts in the six-by-two contingency table with the counts expected if state and allergy status were unrelated. It is expected that a large discrepancy between observed and expected counts produces a larger chi-square statistic and, generally, a smaller p-value.
+
+The test assumes that each patient contributes to one cell only and that expected cell counts are sufficiently large, ie. at least 5.
+
+The test result is summarised in @tbl-test.
+
+```{r tbl-test}
+#| tbl-cap: "Chi-square test of independence: pollen allergy status by state"
+test_summary <- tibble::tibble(
+  Quantity = c(
+    "Chi-square statistic",
+    "Degrees of freedom",
+    "p-value",
+    "Smallest expected cell count"
+  ),
+  Result = c(
+    round(unname(chi2_state$statistic), 2),
+    unname(chi2_state$parameter),
+    format.pval(chi2_state$p.value, digits = 3, eps = 0.001),
+    min(chi2_check$expected)
+  )
+)
+kable(test_summary, align = c("l", "r"))
+```
+
+# Results and interpretation
+
+The chi-square test gives \($\chi^2$ = `r round(chi2_state$statistic, 2)`\), with `r chi2_state$parameter` degrees of freedom and a p-value of `r format.pval(chi2_state$p.value, digits = 2)`. Using the conventional 5% significance level, the p-value is much larger than 0.05. We therefore do not reject the null hypothesis.
+
+In other words, the test does not find significant statistical evidence that the proportion of patients with a recorded pollen allergy differs among the six states in this dataset. The observed percentages are close to one another, which is consistent with the test result.
+
+A non-significant result also does not prove that the state-specific proportions are exactly equal, it simply means that this analysis has not detected a difference at the chosen significance level.
+
+# Limitations
+
+Several limitations affect how the findings should be noted.
+
+* Limited geographical coverage: Only six states are represented. The results cannot be generalised to all US states.
+
+* Potential confounding: The age and gender composition of patients may differ between states. If either characteristic is associated with allergy recording, an unadjusted comparison could obscure or exaggerate a state difference.
+
+
+# Conclusion and further work
+
+For the six states represented in the synthetic data, the analysis finds no statistically significant association between state and recorded pollen-allergy status \(p = `r format.pval(chi2_state$p.value, digits = 2)`). 
+
+A useful next step would be to fit a logistic regression model with pollen allergy status as the outcome and state, age and gender as explanatory variables. This would allow state differences to be examined while adjusting for patient characteristics.
